@@ -4,10 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FuelWeek — Vegetarian Meal Planner</title>
-  <meta name="description" content="FuelWeek: a low-effort vegetarian + dairy meal planner with DAREBEETS macro targets, micronutrient tracking, AI food estimates and recipes." />
+  <meta name="description" content="FuelWeek: a low-effort vegetarian + dairy meal planner with DAREBEETS macro targets, micronutrient tracking and grocery lists." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🥗</text></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    // Clean up the retired AI feature's key without touching other site storage.
+    try { localStorage.removeItem("fw_anthropic_key"); } catch { /* Storage may be unavailable. */ }
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -142,47 +146,6 @@ function suggestFixes(totals, targets, foods) {
   return { picks: Object.entries(counts).map(([id, qty]) => ({ id, qty })), projected: sim };
 }
 
-/* ===== Claude API helpers (AI features) =====
-   On GitHub Pages there is no claude.ai proxy, so calls go directly from the
-   browser to the Anthropic API using the visitor's own key, stored ONLY in
-   this browser's localStorage. */
-const KEY_STORAGE = "fw_anthropic_key";
-const getApiKey = () => { try { return localStorage.getItem(KEY_STORAGE) || ""; } catch (e) { return ""; } };
-const NO_KEY_MSG = "AI features need your Anthropic API key — click \u{1F511} AI setup in the header (the key is stored only in this browser).";
-const BAD_KEY_MSG = "Your API key was rejected — recheck it in \u{1F511} AI setup.";
-
-async function askClaudeJSON(prompt, useSearch) {
-  const apiKey = getApiKey();
-  if (!apiKey) { const e = new Error(NO_KEY_MSG); e.code = "NO_KEY"; throw e; }
-  const body = {
-    model: "claude-sonnet-4-6",
-    max_tokens: 1000,
-    messages: [{ role: "user", content: prompt }],
-  };
-  if (useSearch) body.tools = [{ type: "web_search_20260209", name: "web_search" }];
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const e = new Error(res.status === 401 ? BAD_KEY_MSG : "API error " + res.status);
-    e.code = res.status === 401 ? "BAD_KEY" : "API";
-    throw e;
-  }
-  const data = await res.json();
-  const text = (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
-  const clean = text.replace(/```json|```/g, "").trim();
-  const m = clean.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error("No JSON in response");
-  return JSON.parse(m[0]);
-}
-
 const T = {
   ink: "#152820", soft: "#5C7266", line: "#DCE6DE", bg: "#F3F7F4", card: "#FFFFFF",
   green: "#1D5C3F", greenSoft: "#E6F1EA", mango: "#F5A623", mangoSoft: "#FDF1DC", red: "#C64B3C",
@@ -208,16 +171,6 @@ function Bar({ label, val, target, unit, over }) {
   );
 }
 
-function Spinner({ text }) {
-  return (
-    <div className="flex flex-col items-center gap-3 py-10">
-      <div className="w-8 h-8 rounded-full animate-spin"
-        style={{ border: `3px solid ${T.line}`, borderTopColor: T.green }} />
-      <div className="text-sm" style={{ color: T.soft }}>{text}</div>
-    </div>
-  );
-}
-
 function MealPlanner() {
   const [profile, setProfile] = useState({ age: 28, height: 175, weight: 70, fatPct: 18, goal: "gain" });
   const [plan, setPlan] = useState(emptyWeek);
@@ -231,51 +184,17 @@ function MealPlanner() {
   const [grocery, setGrocery] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // API key setup (GitHub Pages: bring your own key, stored in localStorage)
-  const [keyModal, setKeyModal] = useState(false);
-  const [keyInput, setKeyInput] = useState("");
-  const [hasKey, setHasKey] = useState(() => !!getApiKey());
-
-  // Custom foods (AI-estimated)
-  const [customFoods, setCustomFoods] = useState([]);
-  const [addFoodModal, setAddFoodModal] = useState(false);
-  const [newFood, setNewFood] = useState({ name: "", serv: "" });
-  const [estimating, setEstimating] = useState(false);
-  const [estimated, setEstimated] = useState(null);
-  const [estError, setEstError] = useState("");
-
   // Gap filler
   const [fixModal, setFixModal] = useState(false);
   const [fixResult, setFixResult] = useState(null);
 
-  // Recipe page
-  const [page, setPage] = useState("planner"); // planner | recipe
-  const [recipeFood, setRecipeFood] = useState(null);
-  const [recipe, setRecipe] = useState(null);
-  const [recipeLoading, setRecipeLoading] = useState(false);
-  const [recipeError, setRecipeError] = useState("");
-
-  const allFoods = useMemo(() => [...BASE_FOODS, ...customFoods], [customFoods]);
+  const allFoods = BASE_FOODS;
   const foodMap = useMemo(() => Object.fromEntries(allFoods.map((f) => [f.id, f])), [allFoods]);
   const cats = useMemo(() => ["All", ...Array.from(new Set(allFoods.map((f) => f.cat)))], [allFoods]);
 
   const targets = useMemo(() => computeTargets(profile), [profile]);
   const hM = (Number(profile.height) || 0) / 100;
   const bmi = hM > 0 ? (Number(profile.weight) || 0) / (hM * hM) : 0;
-
-  const saveKey = () => {
-    try {
-      if (keyInput.trim()) localStorage.setItem(KEY_STORAGE, keyInput.trim());
-      else localStorage.removeItem(KEY_STORAGE);
-    } catch (e) {}
-    setHasKey(!!getApiKey());
-    setKeyModal(false);
-  };
-  const clearKey = () => {
-    try { localStorage.removeItem(KEY_STORAGE); } catch (e) {}
-    setKeyInput("");
-    setHasKey(false);
-  };
 
   const addFood = (meal, id, d = day) =>
     setPlan((p) => {
@@ -355,47 +274,6 @@ function MealPlanner() {
     setFixModal(false);
   };
 
-  /* ---- AI: estimate custom food ---- */
-  const estimateFood = async () => {
-    if (!newFood.name.trim()) return;
-    setEstimating(true); setEstError(""); setEstimated(null);
-    try {
-      const j = await askClaudeJSON(
-        `You are a nutrition database. Estimate per-serving nutrition for this food: "${newFood.name}", serving size: "${newFood.serv || "1 standard serving"}". Indian brands/context are fine. Respond with ONLY raw JSON, no markdown fences, no commentary, exactly these numeric fields:\n{"kcal":0,"p":0,"c":0,"f":0,"fiber":0,"ca":0,"fe":0,"b12":0,"d":0,"zn":0,"mg":0,"k":0,"vc":0,"serv":"normalized serving text"}\nUnits: kcal; grams for p,c,f,fiber; mg for ca,fe,zn,mg,k,vc; micrograms for b12,d.`
-      );
-      setEstimated(j);
-    } catch (e) {
-      setEstError(e.code === "NO_KEY" || e.code === "BAD_KEY" ? e.message : "Couldn't estimate that food. Try rephrasing (e.g. 'Amul lassi, 200 ml').");
-    } finally { setEstimating(false); }
-  };
-  const saveCustomFood = () => {
-    if (!estimated) return;
-    const id = "cust_" + Date.now();
-    setCustomFoods((c) => [...c, F({
-      id, cat: "My Foods", name: newFood.name.trim(), serv: estimated.serv || newFood.serv || "1 serving", note: "AI estimate",
-      kcal: +estimated.kcal || 0, p: +estimated.p || 0, c: +estimated.c || 0, f: +estimated.f || 0,
-      fiber: +estimated.fiber || 0, ca: +estimated.ca || 0, fe: +estimated.fe || 0, b12: +estimated.b12 || 0,
-      d: +estimated.d || 0, zn: +estimated.zn || 0, mg: +estimated.mg || 0, k: +estimated.k || 0, vc: +estimated.vc || 0,
-    })]);
-    setAddFoodModal(false); setNewFood({ name: "", serv: "" }); setEstimated(null);
-  };
-
-  /* ---- AI: fetch recipe ---- */
-  const openRecipe = async (food) => {
-    setRecipeFood(food); setPage("recipe"); setRecipe(null); setRecipeError(""); setRecipeLoading(true);
-    try {
-      const j = await askClaudeJSON(
-        `Search the web for one simple lacto-vegetarian (no eggs, no meat) recipe for "${food.name}". Prefer recipes under 20 minutes for a beginner cook in India. Then respond with ONLY raw JSON, no markdown fences, no commentary:\n{"title":"","sourceUrl":"","totalTime":"","servings":"","ingredients":["..."],"steps":["..."]}\nKeep ingredients as short single lines with quantities, and steps concise (max 8 steps). sourceUrl must be the real recipe page URL you found.`,
-        true
-      );
-      setRecipe(j);
-    } catch (e) {
-      setRecipeError(e.code === "NO_KEY" || e.code === "BAD_KEY"
-        ? e.message + " Then come back and tap the recipe button again."
-        : "Couldn't fetch a recipe right now. Try again in a moment.");
-    } finally { setRecipeLoading(false); }
-  };
-
   const shownFoods = allFoods.filter((f) => (cat === "All" || f.cat === cat) && f.name.toLowerCase().includes(q.toLowerCase()));
   const sel = selFood ? foodMap[selFood] : null;
 
@@ -404,71 +282,6 @@ function MealPlanner() {
     borderRadius: 8, padding: "6px 8px", width: "100%", fontSize: 13, outline: "none",
   };
   const modalBg = { background: "rgba(20,40,32,.45)", zIndex: 50 };
-
-  /* ================= RECIPE PAGE ================= */
-  if (page === "recipe") {
-    const jtrLink = recipe && recipe.sourceUrl ? "https://www.justtherecipe.com/?url=" + encodeURIComponent(recipe.sourceUrl) : null;
-    return (
-      <div style={{ background: T.bg, color: T.ink, minHeight: "100vh", fontFamily: "'Sora','Segoe UI',system-ui,sans-serif" }}>
-        <div style={{ background: T.card, borderBottom: `1px solid ${T.line}` }} className="px-4 py-3 flex items-center gap-3">
-          <button onClick={() => setPage("planner")} className="text-sm font-semibold px-3 py-1.5 rounded-lg"
-            style={{ border: `1px solid ${T.line}` }}>← Back to planner</button>
-          <div>
-            <div style={{ fontWeight: 800 }}>🍳 Recipe · {recipeFood ? recipeFood.name : ""}</div>
-            <div className="text-xs" style={{ color: T.soft }}>Clean, no-fluff view — just ingredients and steps</div>
-          </div>
-        </div>
-        <div className="max-w-2xl mx-auto p-4">
-          {recipeLoading && <Spinner text="Searching the web for a simple recipe…" />}
-          {recipeError && (
-            <div className="rounded-xl p-4 text-sm" style={{ background: T.mangoSoft, border: `1px solid #F3DDB2` }}>
-              {recipeError}
-              <button onClick={() => openRecipe(recipeFood)} className="ml-3 font-bold underline">Retry</button>
-            </div>
-          )}
-          {recipe && (
-            <div className="rounded-2xl p-5" style={{ background: T.card, border: `1px solid ${T.line}` }}>
-              <div className="text-lg font-extrabold">{recipe.title || (recipeFood && recipeFood.name)}</div>
-              <div className="text-xs mt-1 mb-4" style={{ color: T.soft }}>
-                {recipe.totalTime ? "⏱ " + recipe.totalTime : ""}{recipe.servings ? "  ·  🍽 " + recipe.servings : ""}
-              </div>
-              <div className="text-xs font-bold uppercase tracking-wide mb-2" style={{ color: T.green }}>Ingredients</div>
-              <div className="mb-4">
-                {(recipe.ingredients || []).map((ing, i) => (
-                  <label key={i} className="flex items-start gap-2 py-1 text-sm cursor-pointer">
-                    <input type="checkbox" className="mt-0.5" style={{ accentColor: T.green }} />
-                    <span>{ing}</span>
-                  </label>
-                ))}
-              </div>
-              <div className="text-xs font-bold uppercase tracking-wide mb-2" style={{ color: T.green }}>Steps</div>
-              <ol className="mb-5">
-                {(recipe.steps || []).map((s, i) => (
-                  <li key={i} className="flex gap-3 py-1.5 text-sm">
-                    <span className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
-                      style={{ background: T.greenSoft, color: T.green }}>{i + 1}</span>
-                    <span>{s}</span>
-                  </li>
-                ))}
-              </ol>
-              <div className="flex flex-wrap gap-2">
-                {recipe.sourceUrl && (
-                  <a href={recipe.sourceUrl} target="_blank" rel="noreferrer"
-                    className="text-xs font-semibold px-3 py-2 rounded-lg"
-                    style={{ border: `1px solid ${T.line}`, color: T.ink }}>Open original recipe ↗</a>
-                )}
-                {jtrLink && (
-                  <a href={jtrLink} target="_blank" rel="noreferrer"
-                    className="text-xs font-semibold px-3 py-2 rounded-lg"
-                    style={{ background: T.green, color: "#fff" }}>Open in JustTheRecipe ↗</a>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
 
   /* ================= PLANNER PAGE ================= */
   return (
@@ -501,12 +314,6 @@ function MealPlanner() {
                 </button>
               ))}
             </div>
-            <button onClick={() => { setKeyInput(getApiKey()); setKeyModal(true); }}
-              className="px-3 py-2 text-xs font-semibold rounded-lg"
-              title="AI features (food estimates, recipes) use your own Anthropic API key, stored only in this browser"
-              style={{ border: `1px solid ${hasKey ? T.green : T.line}`, color: hasKey ? T.green : T.soft, background: T.card }}>
-              🔑 AI {hasKey ? "✓" : "setup"}
-            </button>
           </div>
         </div>
         <div className="flex flex-wrap gap-2 mt-3 text-xs">
@@ -611,9 +418,7 @@ function MealPlanner() {
           <div className="rounded-xl p-3" style={{ background: T.card, border: `1px solid ${T.line}` }}>
             <div className="flex items-center gap-2 mb-2">
               <div className="font-bold text-sm">Food library</div>
-              <button onClick={() => setAddFoodModal(true)} className="ml-auto text-xs font-semibold px-2.5 py-1.5 rounded-lg"
-                style={{ border: `1px solid ${T.green}`, color: T.green }}>＋ Add food</button>
-              <button onClick={() => setGrocery(true)} className="text-xs font-semibold px-2.5 py-1.5 rounded-lg"
+              <button onClick={() => setGrocery(true)} className="ml-auto text-xs font-semibold px-2.5 py-1.5 rounded-lg"
                 style={{ background: T.green, color: "#fff" }}>🛒 List</button>
             </div>
             <input placeholder="Search foods…" value={q} onChange={(e) => setQ(e.target.value)} style={inputStyle} />
@@ -645,11 +450,6 @@ function MealPlanner() {
                       {f.serv} · {f.kcal} kcal · P{f.p}{f.note ? " · " + f.note : ""}
                     </div>
                   </div>
-                  {f.cat !== "Supplements" && (
-                    <button onClick={(e) => { e.stopPropagation(); openRecipe(f); }}
-                      className="w-7 h-7 rounded-full shrink-0" title="See recipe"
-                      style={{ border: `1px solid ${T.line}`, background: T.card }}>🍳</button>
-                  )}
                   <button onClick={(e) => { e.stopPropagation(); addFood(addTo, f.id); }}
                     className="w-7 h-7 rounded-full font-bold shrink-0"
                     style={{ background: T.green, color: "#fff" }} title={"Add to " + addTo}>＋</button>
@@ -673,10 +473,6 @@ function MealPlanner() {
             <React.Fragment>
               <div className="flex items-center gap-2">
                 <div className="font-bold">{sel.name}</div>
-                {sel.cat !== "Supplements" && (
-                  <button onClick={() => openRecipe(sel)} className="text-xs font-semibold px-2 py-1 rounded-lg"
-                    style={{ border: `1px solid ${T.green}`, color: T.green }}>🍳 See recipe →</button>
-                )}
               </div>
               <div className="text-xs mb-3" style={{ color: T.soft }}>{sel.serv}{sel.note ? " · " + sel.note : ""} · {sel.cat}</div>
               <div className="grid grid-cols-4 gap-2 mb-3">
@@ -722,39 +518,8 @@ function MealPlanner() {
 
       <div className="px-4 pb-4 text-xs" style={{ color: T.soft }}>
         Targets follow the DAREBEETS calorie & macro method (weight × 40, ±10% by goal; fat ≈ 25% of Calories; protein 1.6–1.8 g/kg).
-        Nutrition values (including AI-estimated foods) are estimates — check pack labels. Not medical advice.
+        Nutrition values are estimates — check pack labels. Not medical advice.
       </div>
-
-      {/* ===== API key modal ===== */}
-      {keyModal && (
-        <div className="fixed inset-0 flex items-center justify-center p-4" style={modalBg} onClick={() => setKeyModal(false)}>
-          <div className="rounded-2xl p-5 w-full max-w-md" style={{ background: T.card }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center mb-2">
-              <div className="font-bold">🔑 AI setup</div>
-              <button className="ml-auto text-sm px-3 py-1 rounded-lg" style={{ border: `1px solid ${T.line}` }} onClick={() => setKeyModal(false)}>✕</button>
-            </div>
-            <div className="text-xs mb-3" style={{ color: T.soft }}>
-              The planner works fully without a key. The two AI features — "＋ Add food" nutrition estimates and 🍳 recipe search — call the
-              Anthropic API directly from your browser and need your own API key (get one at console.anthropic.com).
-              It's saved <b>only in this browser's local storage</b> — it's never sent anywhere except to Anthropic.
-            </div>
-            <label className="text-xs block mb-3" style={{ color: T.soft }}>
-              Anthropic API key
-              <input type="password" value={keyInput} onChange={(e) => setKeyInput(e.target.value)}
-                placeholder="sk-ant-..." style={{ ...inputStyle, marginTop: 2 }} />
-            </label>
-            <div className="flex gap-2">
-              {hasKey && (
-                <button onClick={clearKey} className="flex-1 py-2 rounded-xl text-sm font-semibold"
-                  style={{ border: `1px solid ${T.line}`, color: T.red }}>Remove key</button>
-              )}
-              <button onClick={saveKey} className="flex-1 py-2 rounded-xl text-sm font-bold" style={{ background: T.green, color: "#fff" }}>
-                Save
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ===== Fill-gaps modal ===== */}
       {fixModal && fixResult && (
@@ -789,63 +554,6 @@ function MealPlanner() {
                 <Bar label="Protein" val={fixResult.projected.p} target={targets.p} unit="g" />
                 <button onClick={applyFix} className="w-full py-2.5 rounded-xl font-bold text-sm mt-2" style={{ background: T.green, color: "#fff" }}>
                   Add these to {day}
-                </button>
-              </React.Fragment>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ===== Add-food modal (AI estimate) ===== */}
-      {addFoodModal && (
-        <div className="fixed inset-0 flex items-center justify-center p-4" style={modalBg} onClick={() => !estimating && setAddFoodModal(false)}>
-          <div className="rounded-2xl p-5 w-full max-w-md overflow-y-auto" style={{ background: T.card, maxHeight: "85vh" }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center mb-3">
-              <div className="font-bold">＋ Add a food (AI-estimated)</div>
-              <button className="ml-auto text-sm px-3 py-1 rounded-lg" style={{ border: `1px solid ${T.line}` }} onClick={() => setAddFoodModal(false)}>✕</button>
-            </div>
-            <label className="text-xs block mb-2" style={{ color: T.soft }}>
-              Food name (brand ok)
-              <input value={newFood.name} onChange={(e) => setNewFood((n) => ({ ...n, name: e.target.value }))}
-                placeholder="e.g. Amul lassi, Britannia cheese cube, ragi dosa" style={{ ...inputStyle, marginTop: 2 }} />
-            </label>
-            <label className="text-xs block mb-3" style={{ color: T.soft }}>
-              Serving size (optional)
-              <input value={newFood.serv} onChange={(e) => setNewFood((n) => ({ ...n, serv: e.target.value }))}
-                placeholder="e.g. 200 ml / 1 piece / 100 g" style={{ ...inputStyle, marginTop: 2 }} />
-            </label>
-            {estimating ? (
-              <Spinner text="Estimating nutrition with AI…" />
-            ) : estimated ? (
-              <React.Fragment>
-                <div className="grid grid-cols-4 gap-2 mb-2">
-                  {[["kcal", estimated.kcal, "kcal"], ["Protein", estimated.p, "g"], ["Carbs", estimated.c, "g"], ["Fat", estimated.f, "g"]].map(([lb, v, u]) => (
-                    <div key={lb} className="rounded-lg p-2 text-center" style={{ background: T.greenSoft }}>
-                      <div className="font-bold text-sm">{v}<span className="text-xs font-normal" style={{ color: T.soft }}> {u}</span></div>
-                      <div className="text-xs" style={{ color: T.soft }}>{lb}</div>
-                    </div>
-                  ))}
-                </div>
-                <div className="grid grid-cols-3 gap-x-3 text-xs mb-3">
-                  {MICRO_TARGETS.map(([k, lb, , u]) => (
-                    <div key={k} className="flex justify-between py-0.5">
-                      <span style={{ color: T.soft }}>{lb}</span>
-                      <span className="font-semibold">{estimated[k] || 0} {u}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <button onClick={estimateFood} className="flex-1 py-2 rounded-xl text-sm font-semibold" style={{ border: `1px solid ${T.line}` }}>Re-estimate</button>
-                  <button onClick={saveCustomFood} className="flex-1 py-2 rounded-xl text-sm font-bold" style={{ background: T.green, color: "#fff" }}>Add to library</button>
-                </div>
-              </React.Fragment>
-            ) : (
-              <React.Fragment>
-                {estError && <div className="text-xs mb-2 p-2 rounded-lg" style={{ background: T.mangoSoft }}>{estError}</div>}
-                <button onClick={estimateFood} disabled={!newFood.name.trim()}
-                  className="w-full py-2.5 rounded-xl font-bold text-sm"
-                  style={{ background: newFood.name.trim() ? T.green : T.line, color: "#fff" }}>
-                  ✨ Estimate nutrition with AI
                 </button>
               </React.Fragment>
             )}
